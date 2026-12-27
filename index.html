@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pomocnik 21 (Playtech 3 ręce)</title>
+<style>
+body{margin:0;padding:12px;background:#0d4a36;color:#fff;font:16px system-ui,sans-serif;max-width:600px;margin-inline:auto}
+button{font:600 15px system-ui;border:0;border-radius:8px;padding:11px 6px;background:#f7f7f2;color:#14211c;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+.on{background:#ffd23f}
+.opt{font-size:13px;padding:8px 6px;background:rgba(255,255,255,.15);color:#fff}
+.opt.active{background:#ffd23f;color:#14211c}
+.row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin:8px 0}
+#keys{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+#keys button{font-size:24px;padding:16px 0}
+#cards{font-size:15px;line-height:1.4;margin:8px 0;background:rgba(0,0,0,.2);padding:8px;border-radius:8px}
+#cards .act{color:#ffd23f;font-weight:700}
+#tip{font-size:30px;font-weight:800;color:#ffd23f;min-height:40px;margin:8px 0 2px}
+#settle{background:rgba(0,0,0,.25);padding:8px;border-radius:8px;margin:8px 0;font-size:14px}
+p{margin:6px 0}small{opacity:.8}
+</style>
+</head>
+<body>
+<div id="who" class="row"></div>
+<div id="cards"></div>
+<div id="tip"></div>
+<div id="info"></div>
+<div id="keys"></div>
+<div class="row">
+  <button id="undo">Cofnij</button>
+  <button id="split">Rozdzielam</button>
+  <button id="dbl">Podwój (2x)</button>
+</div>
+<div class="row">
+  <button id="optDas" class="opt">DAS: TAK</button>
+  <button id="optEnhc" class="opt">ENHC: NIE</button>
+</div>
+<div class="row">
+  <button id="settleBtn">Rozlicz rundę</button>
+  <button id="round">Nowe rozdanie</button>
+  <button id="shoe">Nowe tasowanie</button>
+</div>
+<div id="settle"></div>
+
+<script>
+const DECKS = 8;
+
+function isNaturalBlackjack(hand, split) {
+  return !split && hand.length === 2 && hand.includes(1) && hand.reduce((a, b) => a + b, 0) === 11;
+}
+
+function analyze({ seen = [], hand = [], up = 0, split = false, splitAces = false, allowDas = true, noHoleCard = false }) {
+  const left = [0];
+  for (let c = 1; c <= 10; c++)
+    left[c] = Math.max(0, DECKS * (c === 10 ? 16 : 4) - seen.filter(x => x === c).length);
+  const n = left.reduce((a, b) => a + b, 0);
+  const p = left.map(x => (n ? x / n : 0));
+  const sum = (from, to) => p.slice(from, to + 1).reduce((a, b) => a + b, 0);
+  const hiLo = seen.reduce((s, c) => s + (c >= 2 && c <= 6 ? 1 : c === 1 || c === 10 ? -1 : 0), 0);
+  const out = {
+    left: n,
+    low: sum(2, 6), mid: sum(7, 9), high: p[10] + p[1],
+    running: hiLo, true: n ? hiLo / (n / 52) : 0,
+  };
+  if (!n || !up || hand.length < 2) return out;
+
+  const val = (h, a) => (a && h + 10 <= 21 ? h + 10 : h);
+  const memo = new Map();
+  function dealer(h, a, first) {
+    const v = val(h, a);
+    if (!first && v >= 17) { const r = []; r[Math.min(v, 22)] = 1; return r; }
+    const key = h + ',' + a + ',' + first;
+    if (memo.has(key)) return memo.get(key);
+    const banned = first && !noHoleCard ? (h === 1 ? 10 : h === 10 ? 1 : 0) : 0;
+    const norm = 1 - (banned ? p[banned] : 0);
+    const r = [];
+    for (let c = 1; c <= 10; c++) {
+      if (c === banned || !p[c]) continue;
+      if (first && noHoleCard && ((h === 1 && c === 10) || (h === 10 && c === 1))) {
+        r[99] = (r[99] || 0) + p[c] / norm;
+        continue;
+      }
+      dealer(h + c, a || c === 1, false).forEach((q, i) => (r[i] = (r[i] || 0) + (q * p[c]) / norm));
+    }
+    memo.set(key, r);
+    return r;
+  }
+  const d = dealer(up, up === 1, true);
+  const bjProb = d[99] || 0;
+  const stand = (v, isBj = false) => {
+    if (v > 21) return -1;
+    let ev = 0;
+    for (let t = 17; t <= 22; t++) {
+      const q = d[t] || 0;
+      if (!q) continue;
+      if (t === 22) ev += q * (isBj ? 1.5 : 1);
+      else if (t < v) ev += q * (isBj ? 1.5 : 1);
+      else if (t > v) ev -= q;
+    }
+    if (noHoleCard && bjProb) ev -= bjProb;
+    return ev;
+  };
+  const each = f => p.reduce((s, q, c) => (q ? s + q * f(c) : s), 0);
+  const hitMemo = new Map();
+  const best = (h, a) => val(h, a) > 21 ? -1 : Math.max(stand(val(h, a), false), hit(h, a));
+  function hit(h, a) {
+    const key = h + ',' + a;
+    if (!hitMemo.has(key)) hitMemo.set(key, each(c => best(h + c, a || c === 1)));
+    return hitMemo.get(key);
+  }
+  const dbl = (h, a) => 2 * each(c => stand(val(h + c, a || c === 1), false));
+
+  const h = hand.reduce((x, y) => x + y, 0), a = hand.includes(1);
+  out.total = val(h, a);
+  out.soft = out.total !== h;
+  out.bust = each(c => (val(h + c, a || c === 1) > 21 ? 1 : 0));
+  if (up === 1 && hand.length === 2 && !split) out.insurance = p[10] > 1 / 3;
+  if (out.total > 21) { out.note = 'Fura'; return out; }
+  if (isNaturalBlackjack(hand, split)) {
+    out.note = 'Blackjack! (3:2)';
+    return out;
+  }
+  if (out.total === 21) {
+    out.note = split ? '21 po splicie (1:1) – stój' : '21 – stój';
+    return out;
+  }
+  if (splitAces && hand.length === 2) {
+    out.note = 'Asy po splicie: 1 karta, brak doboru';
+    return out;
+  }
+  const moves = { 'CZEKAJ (stój)': stand(out.total, false), 'DOBIERZ': hit(h, a) };
+  if (hand.length === 2 && (!split || allowDas)) {
+    moves['PODWÓJ'] = dbl(h, a);
+  }
+  if (hand.length === 2 && !split && hand[0] === hand[1]) {
+    const c = hand[0];
+    if (c === 1) {
+      moves['ROZDZIEL'] = 2 * each(x => stand(val(1 + x, x === 1), false));
+    } else {
+      moves['ROZDZIEL'] = 2 * each(x => {
+        const nh = c + x, na = c === 1 || x === 1;
+        const base = Math.max(stand(val(nh, na), false), hit(nh, na));
+        return allowDas ? Math.max(base, dbl(nh, na)) : base;
+      });
+    }
+  }
+  out.moves = Object.entries(moves).sort((x, y) => y[1] - x[1]);
+  return out;
+}
+
+const makeSeats = () => [
+  { label: 'R1', hands: [[]], doubled: [false], split: false, splitAces: false, bet: 1 },
+  { label: 'R2', hands: [[]], doubled: [false], split: false, splitAces: false, bet: 1 },
+  { label: 'R3', hands: [[]], doubled: [false], split: false, splitAces: false, bet: 1 },
+];
+const fresh = () => ({
+  seen: [], seats: makeSeats(), up: 0, dealer: [], seat: 0, cur: 0, who: 'me', dealing: true,
+  allowDas: true, noHoleCard: false, pnlTotal: 0, lastSettle: '', hist: []
+});
+let s = fresh();
+try {
+  const saved = JSON.parse(localStorage.bj);
+  if (saved && Array.isArray(saved.seats)) {
+    s = { ...fresh(), ...saved };
+  }
+} catch {}
+
+let lastKey = '';
+let lastResult = null;
+function analyzeCached(payload) {
+  const key = JSON.stringify(payload);
+  if (key !== lastKey) {
+    lastKey = key;
+    lastResult = analyze(payload);
+  }
+  return lastResult;
+}
+
+const $ = id => document.getElementById(id), name = c => c === 1 ? 'A' : c;
+const snap = () => s.hist.push(JSON.stringify({ ...s, hist: [] }));
+const pct = x => Math.round(x * 100) + '%';
+
+function nextHand() {
+  const st = s.seats[s.seat];
+  if (s.cur + 1 < st.hands.length) { s.cur++; s.who = 'me'; return; }
+  if (s.seat + 1 < s.seats.length) { s.seat++; s.cur = 0; s.who = 'me'; return; }
+  s.who = 'dealer';
+}
+
+function add(c) {
+  if (s.seen.filter(x => x === c).length >= (c === 10 ? 128 : 32)) return;
+  snap();
+  s.seen.push(c);
+
+  if (s.who === 'me') {
+    const st = s.seats[s.seat];
+    st.hands[s.cur].push(c);
+    if (s.dealing && !st.split && st.hands[0].length === 2) {
+      if (s.seat < 2) { s.seat++; s.cur = 0; }
+      else { s.who = 'dealer'; }
+    }
+  } else if (s.who === 'dealer') {
+    s.dealer.push(c);
+    if (!s.up) {
+      s.up = c;
+      if (s.dealing) { s.dealing = false; s.who = 'me'; s.seat = 0; s.cur = 0; }
+    }
+  }
+  draw();
+}
+
+function settleRound() {
+  if (s.dealer.length < 2) {
+    s.lastSettle = 'Wpisz pełną rękę krupiera (min. 2 karty w zakładce Krupier), żeby rozliczyć.';
+    draw();
+    return;
+  }
+  snap();
+  let roundPnl = 0;
+  const lines = [];
+  s.seats.forEach(st => {
+    st.hands.forEach((h, hi) => {
+      if (h.length < 2) return;
+      const dSum = s.dealer.reduce((a, b) => a + b, 0);
+      const dVal = s.dealer.includes(1) && dSum + 10 <= 21 ? dSum + 10 : dSum;
+      const pSum = h.reduce((a, b) => a + b, 0);
+      const pVal = h.includes(1) && pSum + 10 <= 21 ? pSum + 10 : pSum;
+      const pBj = !st.split && h.length === 2 && h.includes(1) && pSum === 11;
+      const dBj = s.dealer.length === 2 && s.dealer.includes(1) && dSum === 11;
+      const stake = st.bet * (st.doubled[hi] ? 2 : 1);
+      let pnl = 0, label = '';
+      if (pVal > 21) { pnl = -stake; label = 'FURA'; }
+      else if (pBj && dBj) { pnl = 0; label = 'PUSH (BJ)'; }
+      else if (pBj) { pnl = st.bet * 1.5; label = 'BJ 3:2'; }
+      else if (dBj) { pnl = -stake; label = 'BJ KRUPIERA'; }
+      else if (dVal > 21) { pnl = stake; label = 'WYGRANA (fura)'; }
+      else if (pVal > dVal) { pnl = stake; label = st.split && pVal === 21 ? 'WYGRANA 1:1' : 'WYGRANA'; }
+      else if (pVal < dVal) { pnl = -stake; label = 'PRZEGRANA'; }
+      else { pnl = 0; label = 'PUSH'; }
+      if (st.splitAces) label += ' [split A]';
+      roundPnl += pnl;
+      const tag = st.label + (st.hands.length > 1 ? '.' + (hi + 1) : '');
+      lines.push(tag + ': ' + label + ' (' + (pnl >= 0 ? '+' : '') + pnl.toFixed(1) + 'u)');
+    });
+  });
+  s.pnlTotal += roundPnl;
+  s.lastSettle = lines.join(' | ') + ' || Runda: ' + (roundPnl >= 0 ? '+' : '') + roundPnl.toFixed(1) + 'u | Suma: ' + (s.pnlTotal >= 0 ? '+' : '') + s.pnlTotal.toFixed(1) + 'u';
+  draw();
+}
+
+function draw() {
+  try { localStorage.bj = JSON.stringify(s); } catch {}
+  const tabs = [];
+  s.seats.forEach((st, si) => {
+    st.hands.forEach((h, hi) => {
+      const lbl = st.hands.length > 1 ? st.label + '.' + (hi + 1) : st.label;
+      tabs.push(['me', si, hi, lbl]);
+    });
+  });
+  tabs.push(['dealer', s.seat, s.cur, 'Krupier'], ['other', s.seat, s.cur, 'Inne']);
+
+  $('who').replaceChildren(...tabs.map(([w, si, hi, t]) => {
+    const b = document.createElement('button');
+    b.textContent = t;
+    if (s.who === w && (w !== 'me' || (s.seat === si && s.cur === hi))) b.className = 'on';
+    b.onclick = () => { s.who = w; s.seat = si; s.cur = hi; draw(); };
+    return b;
+  }));
+
+  const seatLines = s.seats.map((st, si) => {
+    const hs = st.hands.map((h, hi) => {
+      const dblTag = st.doubled[hi] ? ' [2x]' : '';
+      const txt = (st.hands.length > 1 ? (hi + 1) + ':' : '') + (h.map(name).join(' ') || '–') + dblTag;
+      return s.who === 'me' && s.seat === si && s.cur === hi ? '<span class="act">[' + txt + ']</span>' : txt;
+    }).join(' / ');
+    return st.label + ': ' + hs;
+  }).join(' &nbsp;|&nbsp; ');
+  const dTxt = s.dealer.map(name).join(' ') || '–';
+  $('cards').innerHTML = seatLines + '<br>' + (s.who === 'dealer' ? '<span class="act">Krupier: [' + dTxt + ']</span>' : 'Krupier: ' + dTxt);
+
+  const curSeat = s.seats[s.seat];
+  const hand = curSeat.hands[s.cur];
+  $('split').disabled = !(s.who === 'me' && !curSeat.split && hand.length === 2 && hand[0] === hand[1]);
+  $('dbl').disabled = !(s.who === 'me' && hand.length === 2 && !curSeat.doubled[s.cur] && !curSeat.splitAces && (!curSeat.split || s.allowDas));
+
+  $('optDas').textContent = 'DAS: ' + (s.allowDas ? 'TAK' : 'NIE');
+  $('optDas').classList.toggle('active', s.allowDas);
+  $('optEnhc').textContent = 'ENHC: ' + (s.noHoleCard ? 'TAK' : 'NIE');
+  $('optEnhc').classList.toggle('active', s.noHoleCard);
+
+  const r = analyzeCached({
+    seen: s.seen, hand, up: s.up,
+    split: curSeat.split, splitAces: curSeat.splitAces,
+    allowDas: s.allowDas, noHoleCard: s.noHoleCard
+  });
+
+  if (s.dealing && !s.up) {
+    const where = s.who === 'dealer' ? 'kartę krupiera' : 'karty dla ' + curSeat.label + ' (' + hand.length + '/2)';
+    $('tip').textContent = 'Wpisz ' + where;
+  } else {
+    $('tip').textContent = r.note || (r.moves ? r.moves[0][0] : 'Wpisz karty');
+  }
+
+  let t = '';
+  if (r.total) t += '<p><b>' + curSeat.label + (curSeat.hands.length > 1 ? '.' + (s.cur + 1) : '') + '</b>: masz ' + r.total + (r.soft ? ' (miękkie)' : '') + ', fura po dobraniu: ' + pct(r.bust) + '</p>';
+  if (r.moves) t += '<p><small>' + r.moves.map(([m, e]) => m + ' ' + (e > 0 ? '+' : '') + e.toFixed(2)).join(' · ') + '</small></p>';
+  if (r.insurance !== undefined) t += '<p>Ubezpieczenie (2:1): ' + (r.insurance ? 'TAK' : 'NIE') + '</p>';
+  t += '<p>Następna: niska 2–6 ' + pct(r.low) + ', średnia 7–9 ' + pct(r.mid) + ', wysoka 10–A ' + pct(r.high) + '</p>';
+  t += '<p><small>Licznik Hi-Lo ' + r.running + ', prawdziwy ' + r.true.toFixed(1) + ', zostało ' + r.left + ' kart | Bilans: ' + (s.pnlTotal >= 0 ? '+' : '') + s.pnlTotal.toFixed(1) + 'u</small></p>';
+  $('info').innerHTML = t;
+  $('settle').textContent = s.lastSettle || 'Rozliczenie rundy pojawi się po kliknięciu „Rozlicz rundę”.';
+}
+
+for (const c of [1,2,3,4,5,6,7,8,9,10]) {
+  const b = document.createElement('button');
+  b.textContent = c === 10 ? '10+' : name(c);
+  b.onclick = () => add(c);
+  $('keys').append(b);
+}
+$('undo').onclick = () => { const p = s.hist.pop(); if (p) { s = { ...JSON.parse(p), hist: s.hist }; draw(); } };
+$('split').onclick = () => {
+  snap();
+  const st = s.seats[s.seat];
+  const c = st.hands[0][0];
+  st.hands = [[c], [c]];
+  st.doubled = [false, false];
+  st.split = true;
+  st.splitAces = c === 1;
+  s.cur = 0;
+  s.who = 'me';
+  draw();
+};
+$('dbl').onclick = () => {
+  snap();
+  const st = s.seats[s.seat];
+  st.doubled[s.cur] = true;
+  nextHand();
+  draw();
+};
+$('optDas').onclick = () => { snap(); s.allowDas = !s.allowDas; draw(); };
+$('optEnhc').onclick = () => { snap(); s.noHoleCard = !s.noHoleCard; draw(); };
+$('settleBtn').onclick = settleRound;
+$('round').onclick = () => {
+  snap();
+  Object.assign(s, { seats: makeSeats(), up: 0, dealer: [], seat: 0, cur: 0, who: 'me', dealing: true });
+  draw();
+};
+let armed = 0;
+$('shoe').onclick = e => {
+  if (!armed) {
+    e.target.textContent = 'Na pewno? Kliknij jeszcze raz';
+    armed = setTimeout(() => { armed = 0; e.target.textContent = 'Nowe tasowanie'; }, 3000);
+    return;
+  }
+  clearTimeout(armed); armed = 0; e.target.textContent = 'Nowe tasowanie';
+  s = fresh();
+  draw();
+};
+draw();
+</script>
+</body>
+</html>
