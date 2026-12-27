@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pomocnik 21 (Playtech 3 ręce)</title>
+<title>Pomocnik 21 (Playtech 3 ręce) v2</title>
 <style>
 body{margin:0;padding:12px;background:#0d4a36;color:#fff;font:16px system-ui,sans-serif;max-width:600px;margin-inline:auto}
 button{font:600 15px system-ui;border:0;border-radius:8px;padding:11px 6px;background:#f7f7f2;color:#14211c;cursor:pointer}
@@ -136,7 +136,7 @@ function analyze({ seen = [], hand = [], up = 0, split = false, splitAces = fals
   if (hand.length === 2 && !split && hand[0] === hand[1]) {
     const c = hand[0];
     if (c === 1) {
-      moves['ROZDZIEL'] = 2 * each(x => stand(val(1 + x, x === 1), false));
+      moves['ROZDZIEL'] = 2 * each(x => stand(val(1 + x, true), false));
     } else {
       moves['ROZDZIEL'] = 2 * each(x => {
         const nh = c + x, na = c === 1 || x === 1;
@@ -196,6 +196,7 @@ function add(c) {
   if (s.who === 'me') {
     const st = s.seats[s.seat];
     st.hands[s.cur].push(c);
+    if (st.doubled[s.cur] || (st.splitAces && st.hands[s.cur].length === 2)) nextHand();
     if (s.dealing && !st.split && st.hands[0].length === 2) {
       if (s.seat < 2) { s.seat++; s.cur = 0; }
       else { s.who = 'dealer'; }
@@ -211,12 +212,21 @@ function add(c) {
 }
 
 function settleRound() {
+  if (s.settled) { s.lastSettle = 'Ta runda jest już rozliczona – kliknij „Nowe rozdanie”.'; draw(); return; }
   if (s.dealer.length < 2) {
     s.lastSettle = 'Wpisz pełną rękę krupiera (min. 2 karty w zakładce Krupier), żeby rozliczyć.';
     draw();
     return;
   }
+  const total = c => { const t = c.reduce((a, b) => a + b, 0); return c.includes(1) && t + 10 <= 21 ? t + 10 : t; };
+  const alive = s.seats.some(st => st.hands.some(h => h.length >= 2 && total(h) <= 21 && !(!st.split && h.length === 2 && total(h) === 21)));
+  if (alive && total(s.dealer) < 17) {
+    s.lastSettle = 'Krupier ma mniej niż 17 – dopisz jego karty.';
+    draw();
+    return;
+  }
   snap();
+  s.settled = true;
   let roundPnl = 0;
   const lines = [];
   s.seats.forEach(st => {
@@ -233,7 +243,7 @@ function settleRound() {
       if (pVal > 21) { pnl = -stake; label = 'FURA'; }
       else if (pBj && dBj) { pnl = 0; label = 'PUSH (BJ)'; }
       else if (pBj) { pnl = st.bet * 1.5; label = 'BJ 3:2'; }
-      else if (dBj) { pnl = -stake; label = 'BJ KRUPIERA'; }
+      else if (dBj) { pnl = -(s.noHoleCard ? stake : st.bet); label = 'BJ KRUPIERA'; }
       else if (dVal > 21) { pnl = stake; label = 'WYGRANA (fura)'; }
       else if (pVal > dVal) { pnl = stake; label = st.split && pVal === 21 ? 'WYGRANA 1:1' : 'WYGRANA'; }
       else if (pVal < dVal) { pnl = -stake; label = 'PRZEGRANA'; }
@@ -299,7 +309,9 @@ function draw() {
     const where = s.who === 'dealer' ? 'kartę krupiera' : 'karty dla ' + curSeat.label + ' (' + hand.length + '/2)';
     $('tip').textContent = 'Wpisz ' + where;
   } else {
-    $('tip').textContent = r.note || (r.moves ? r.moves[0][0] : 'Wpisz karty');
+    $('tip').textContent = curSeat.doubled[s.cur]
+      ? (hand.length === 2 ? 'Podwojone – wpisz 1 kartę' : 'Po podwojeniu koniec')
+      : r.note || (r.moves ? r.moves[0][0] : 'Wpisz karty');
   }
 
   let t = '';
@@ -335,7 +347,6 @@ $('dbl').onclick = () => {
   snap();
   const st = s.seats[s.seat];
   st.doubled[s.cur] = true;
-  nextHand();
   draw();
 };
 $('optDas').onclick = () => { snap(); s.allowDas = !s.allowDas; draw(); };
@@ -343,7 +354,7 @@ $('optEnhc').onclick = () => { snap(); s.noHoleCard = !s.noHoleCard; draw(); };
 $('settleBtn').onclick = settleRound;
 $('round').onclick = () => {
   snap();
-  Object.assign(s, { seats: makeSeats(), up: 0, dealer: [], seat: 0, cur: 0, who: 'me', dealing: true });
+  Object.assign(s, { seats: makeSeats(), up: 0, dealer: [], seat: 0, cur: 0, who: 'me', dealing: true, settled: false });
   draw();
 };
 let armed = 0;
